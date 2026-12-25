@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moa-ledger-pwa-v2';
+const CACHE_NAME = 'moa-ledger-pwa-v3';
 const APP_SHELL = [
   './',
   './index.html',
@@ -15,7 +15,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith('moa-ledger-pwa-') && k !== CACHE_NAME).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -40,8 +40,8 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => cached);
-      return cached || fetched;
+        .catch(async () => cached || (req.mode === 'navigate' ? await caches.match('./index.html') : undefined) || Response.error());
+      return req.mode === 'navigate' ? fetched : (cached || fetched);
     })
   );
 });
