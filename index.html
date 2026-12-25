@@ -386,7 +386,6 @@
 
           <div class="flex items-center gap-1.5 flex-wrap">
             <button id="historyCsvBtn" type="button" class="px-3 py-1.5 rounded-xl bg-surface-bg hover:bg-surface-line text-[12px] font-semibold text-ink-700 transition">CSV 내보내기</button>
-            <button id="resetSampleBtn" type="button" class="px-3 py-1.5 rounded-xl bg-surface-bg hover:bg-surface-line text-[12px] font-semibold text-ink-700 transition">샘플 데이터 복원</button>
             <button id="clearAllBtn" type="button" class="px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-[12px] font-semibold text-expense transition">전체 삭제</button>
           </div>
         </div>
@@ -413,10 +412,6 @@
               농협·우리·현대카드 명세서 파일(CSV/TSV/TXT)을 올리거나 승인 문자(SMS)·엑셀 복사 내용을 붙여넣으면 날짜·가맹점·금액·취소건·카테고리를 자동으로 정리해 드려요.
             </p>
           </div>
-          <button id="loadSampleStatementBtn" type="button" class="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl bg-brand-50 hover:bg-brand-100 text-brand-700 text-[13px] font-bold transition">
-            <span>🧪</span>
-            <span>테스트용 명세서 예시 채우기</span>
-          </button>
         </div>
 
         <!-- File Dropzone & Card Selector Row -->
@@ -882,7 +877,7 @@
   <script>
     (function () {
       const STORAGE_KEY = 'moa_ledger_cards_v2';
-      const DEFAULT_BUDGET = 2500000;
+      const DEFAULT_BUDGET = 0;
 
       // User's real payment methods / accounts
       const PAYMENT_METHODS = [
@@ -1032,13 +1027,22 @@
         ];
       }
 
+      // Remove only untouched built-in examples; edited and imported entries are kept.
+      function isUntouchedExample(tx) {
+        if (!tx || !/^(s|p1|p2)_\d{2}$/.test(String(tx.id)) || !/^\d{4}-\d{2}-\d{2}$/.test(String(tx.date))) return false;
+        const offset = tx.id.startsWith('p1_') ? 1 : tx.id.startsWith('p2_') ? 2 : 0;
+        const anchor = shiftMonth(tx.date.slice(0, 7), offset);
+        const example = generateSampleTransactions(anchor).find(row => row.id === tx.id);
+        return !!example && ['id','date','type','category','amount','payment','memo'].every(key => tx[key] === example[key]);
+      }
+
       // App State
       const TODAY_MONTH = toMonthKey(new Date());
       let state = {
         transactions: [],
         budget: DEFAULT_BUDGET,
-        isSample: true,
-        bannerDismissed: false,
+        isSample: false,
+        bannerDismissed: true,
         selectedMonth: TODAY_MONTH,
         activeTab: 'dashboard',
         categoryChartType: 'doughnut',
@@ -1062,19 +1066,27 @@
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed.transactions)) {
-              state.transactions = parsed.transactions;
+              const removed = parsed.transactions.filter(isUntouchedExample);
+              state.transactions = parsed.transactions.filter(tx => !isUntouchedExample(tx));
               state.budget = Number(parsed.budget) > 0 ? Number(parsed.budget) : DEFAULT_BUDGET;
-              state.isSample = Boolean(parsed.isSample);
-              state.bannerDismissed = Boolean(parsed.bannerDismissed);
+              state.isSample = false;
+              state.bannerDismissed = true;
+              if (removed.length) {
+                // Keep only original demo rows in a separate one-time recovery backup.
+                try { localStorage.setItem(STORAGE_KEY + '_removed_examples_v3', JSON.stringify(removed)); }
+                catch (backupError) { console.warn('Example backup unavailable:', backupError); return; }
+              }
+              saveState();
               return;
             }
           }
         } catch (err) {
           console.warn('localStorage load unavailable:', err);
         }
-        state.transactions = generateSampleTransactions(TODAY_MONTH);
+        state.transactions = [];
         state.budget = DEFAULT_BUDGET;
-        state.isSample = true;
+        state.isSample = false;
+        state.bannerDismissed = true;
         saveState();
       }
 
@@ -1425,15 +1437,19 @@
         const budget = state.budget || DEFAULT_BUDGET;
         const usagePct = budget > 0 ? Math.round((totalExpense / budget) * 100) : 0;
         const remaining = budget - totalExpense;
-        document.getElementById('budgetTargetText').textContent = formatKRW(budget);
-        document.getElementById('budgetPercentText').textContent = `${usagePct}%`;
+        document.getElementById('budgetTargetText').textContent = budget > 0 ? formatKRW(budget) : '미설정';
+        document.getElementById('budgetPercentText').textContent = budget > 0 ? `${usagePct}%` : '—';
         const barEl = document.getElementById('budgetProgressBar');
         const statusEl = document.getElementById('budgetStatusText');
         const remLabel = document.getElementById('budgetRemainingLabel');
         const remVal = document.getElementById('budgetRemainingValue');
 
         barEl.style.width = `${Math.min(100, Math.max(0, usagePct))}%`;
-        if (usagePct > 100) {
+        if (budget <= 0) {
+          statusEl.textContent = '월 예산을 설정해 주세요'; statusEl.className = 'text-ink-400';
+          remLabel.textContent = '남은 예산'; remVal.textContent = '—';
+          remVal.className = 'font-bold text-ink-400 tabular';
+        } else if (usagePct > 100) {
           barEl.className = 'h-full rounded-full transition-all duration-500 bg-expense';
           statusEl.textContent = '예산을 초과했어요'; statusEl.className = 'text-expense';
           remLabel.textContent = '초과 금액'; remVal.textContent = '+' + formatKRW(Math.abs(remaining));
@@ -2128,7 +2144,7 @@
         if (state.editingId) {
           const idx = state.transactions.findIndex(t => t.id === state.editingId);
           if (idx >= 0) {
-            state.transactions[idx] = { ...state.transactions[idx], date, type: state.modalType, category: state.modalCategory, amount, payment: state.modalPayment, memo };
+            state.transactions[idx] = { ...state.transactions[idx], id: /^(s|p1|p2)_\d{2}$/.test(state.transactions[idx].id) ? 'tx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6) : state.transactions[idx].id, date, type: state.modalType, category: state.modalCategory, amount, payment: state.modalPayment, memo };
           }
           showToast('내역을 수정했어요.');
         } else {
@@ -2241,26 +2257,6 @@
         renderImportPreview();
       });
 
-      // Sample Statement Fill Button (tests NH/Woori/Hyundai SMS + cancel + duplicate!)
-      document.getElementById('loadSampleStatementBtn').addEventListener('click', () => {
-        const [y, m] = state.selectedMonth.split('-').map(Number);
-        const sample = [
-          `[Web발신] 현대카드 승인 ${pad2(m)}/24 18:32 스타벅스강남점 11,400원 일시불`,
-          `[Web발신] 현대카드 승인 ${pad2(m)}/24 21:05 쿠팡이츠 26,800원 일시불`,
-          `[Web발신] 현대카드 승인취소 ${pad2(m)}/22 14:10 무신사 스탠다드 29,000원 일시불`,
-          `[Web발신] 우리카드(4821) 승인 ${y}/${pad2(m)}/23 배민 23,500원 일시불`,
-          `[Web발신] 우리카드(4821) 승인 ${y}/${pad2(m)}/21 카카오T 택시 14,200원 일시불`,
-          `[Web발신] 우리카드 승인 ${y}/${pad2(m)}/19 유튜브프리미엄 14,900원`,
-          `NH농협체크 승인 ${pad2(m)}/23 12:15 김밥천국역삼점 10,500원`,
-          `NH농협체크 승인 ${pad2(m)}/22 08:40 GS25판교점 5,400원`,
-          `NH농협체크 승인 ${pad2(m)}/20 19:20 메가커피 4,500원`,
-          `NH농협체크 승인 ${pad2(m)}/18 16:05 올리브영 32,000원`,
-        ].join('\n');
-        state.lastUploadedFilename = '';
-        document.getElementById('importCardOverride').value = 'auto';
-        textArea.value = sample;
-        runParseAndPreview();
-      });
 
       // Preview table inline editing delegation
       const previewTbody = document.getElementById('importPreviewTbody');
@@ -2355,13 +2351,6 @@
       document.getElementById('clearAllBtn').addEventListener('click', handleClearAll);
       document.getElementById('bannerClearBtn').addEventListener('click', handleClearAll);
       document.getElementById('bannerDismissBtn').addEventListener('click', () => { state.bannerDismissed = true; saveState(); render(); });
-      document.getElementById('resetSampleBtn').addEventListener('click', () => {
-        openConfirm({ title: '샘플 데이터를 복원할까요?', message: '현재 내역이 농협·우리·현대카드 체험 데이터로 대체됩니다.', okText: '복원하기', okClass: 'bg-brand-500 hover:bg-brand-600' }, () => {
-          state.transactions = generateSampleTransactions(TODAY_MONTH);
-          state.budget = DEFAULT_BUDGET; state.isSample = true; state.bannerDismissed = false; state.selectedMonth = TODAY_MONTH;
-          saveState(); render(); showToast('샘플 데이터를 복원했어요.');
-        });
-      });
 
       document.getElementById('confirmCancelBtn').addEventListener('click', closeConfirm);
       document.getElementById('confirmOkBtn').addEventListener('click', () => { const cb = confirmCallback; closeConfirm(); if (cb) cb(); });
